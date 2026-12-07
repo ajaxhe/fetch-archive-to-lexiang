@@ -97,6 +97,19 @@ Show Notes 必须在逐字稿之前：
 
 `source.md` 为不可变原文。已有不同内容时脚本报错，防止覆盖。
 
+## 长播客稳定性（2026-12-06 起）
+
+- **分片断点缓存**：每片转录成功后写 `chunks/chunk_XXX.segs.json`（片内相对时间）。
+  重跑命中缓存直接叠加偏移，163 分钟节目二次收尾从 90 分钟降到秒级。
+  后台命令约 1.5 小时后会丢执行凭证（`_BrokerProtocolError: execution capability 已过期`），
+  没有缓存就只能整段重跑。
+- **funasr 补丁**：`auto_model.py` 的 `results[_b]["spk_embedding"]` 在 ASR 返回空结果时
+  会 IndexError 并作废整片。已本地修复（长度保护 + 占位结果 + 缺 embedding 时降级）。
+- **时间轴规范化**：合并前统一 `end < start → end = start` 并按 `start` 稳定排序，
+  否则成稿会出现 `[161:10]` 紧跟 `[160:05]` 的逆序段。
+- **降级重试**：某片 `generate` 抛错时自动用无 `spk_model` 的模型重试，宁可丢该片角色
+  也不丢文本。
+
 ## 内容加工与归档
 
 - 中文：编排流程复制 `source.md` 为 `<原文标题>.md`。

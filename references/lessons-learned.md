@@ -204,6 +204,31 @@
 
 ### 🟡 P1 — 偶尔犯的错误（需要注意）
 
+#### L062: 长播客转录三重坑——funasr spk_embedding 崩片 / 后台执行凭证过期 / 时间轴逆序（2026-12-06，小宇宙 163 分钟实证）
+
+- **背景**：归档《157. 复盘 Personal Agent 集体诞生背后》（小宇宙，163 分钟，17 片）。
+  一次任务里连踩三个坑，每个都足以让 60～90 分钟的 ASR 白跑。
+- **坑 1：funasr `IndexError: list index out of range`**（`auto_model.py` 里
+  `results[_b]["spk_embedding"] = spk_embs`）。CPU 下单批只有 1 个 VAD 片段，ASR
+  对纯噪声片段返回空 list，`results` 长度 0 → 下标越界，**整个 600s 切片作废**。
+  已就地修复 site-packages：`for _b in range(len(speech_j))` 内先算 embedding，
+  `_b < len(results)` 才挂载，否则追加 `{"text": "", "timestamp": [], "spk_embedding": ...}`
+  占位；并把后面 `if self.spk_model is not None ...` 追加 `and "spk_embedding" in result`
+  条件，让说话人聚类降级而不 KeyError。**改动前必须备份 `.bak-<时间戳>`**。
+- **坑 2：后台 Bash 的 `_BrokerProtocolError: execution capability 已过期`**。
+  `run_in_background` 的长命令跑满约 **1.5 小时**会丢执行凭证，进程在收尾阶段被杀
+  （本次死在「合并完成、写 source.md 之前」，白丢一次全过程）。
+  → 播客转录必须在 `transcribe()` 里做**分片级断点缓存**：每片成功后写
+  `chunk_XXX.segs.json`，重跑先命中缓存。已加入脚本；缓存只存片内相对时间，
+  命中后再叠加 `total_offset`。
+- **坑 3：成稿时间戳逆序**。缓存/合并后出现 `[161:10]` 紧跟 `[160:05]`，以及
+  `start>end` 的段落。已在 `transcribe()` 收尾加规范化：`end < start → end = start`，
+  再按 `start` 稳定排序，然后才 `remap_speaker_roles` / `merge_by_speaker`。
+- **自检项**：交付前打印 `segments.json` 的 `start` 单调性（逆序段数必须 0），
+  并核对首段是主播开场、末段是主持人收尾。
+- **同步更新**：`scripts/podcast_to_lexiang.py`（分片缓存、时间轴规范化、
+  无说话人降级重试）；`references/podcast-audio.md`；funasr site-packages 本地补丁；本文件。
+
 #### L061: 上传器两个「文本层」缺陷——短段落锚点被截断在 URL 中间 / 中文加粗以全角标点收尾不被解析（2026-11-01，实战踩坑）
 
 - **背景**：归档 felixrieseberg.com 的《How to be more ambitious》时，页面其实已经完整写入

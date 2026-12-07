@@ -542,10 +542,27 @@ def transcribe(chunk_files: list[Path], hotwords: str = "", chunk_seconds: int =
     all_segments = []
     total_offset = 0.0
     start_time = time.time()
+    fallback_model = None
 
     for i, chunk_file in enumerate(chunk_files):
         print(f"[{i+1}/{len(chunk_files)}] {chunk_file.name}...", end=" ", flush=True)
         t0 = time.time()
+
+        # 断点续跑：每片成功后立刻落盘，重跑时命中缓存直接复用（长播客避免整体重来）
+        cache_path = chunk_file.with_suffix(".segs.json")
+        if cache_path.exists():
+            try:
+                chunk_segs = json.loads(cache_path.read_text(encoding="utf-8"))
+                if chunk_segs:
+                    for seg in chunk_segs:
+                        seg["start"] += total_offset
+                        seg["end"] += total_offset
+                    all_segments.extend(chunk_segs)
+                    total_offset += chunk_seconds
+                    print(f"缓存命中 {len(chunk_segs)} 段", flush=True)
+                    continue
+            except Exception:
+                pass
 
         gen_kwargs = {
             "input": str(chunk_file),
@@ -559,12 +576,24 @@ def transcribe(chunk_files: list[Path], hotwords: str = "", chunk_seconds: int =
         if hotwords:
             gen_kwargs["hotword"] = hotwords
 
-        res = model.generate(**gen_kwargs)
+        try:
+            res = model.generate(**gen_kwargs)
+        except Exception as exc:
+            print(f"⚠️ 转录失败({type(exc).__name__}: {exc})，降级为无说话人模式重试...",
+                  flush=True)
+            if fallback_model is None:
+                fb_kwargs = dict(model_kwargs)
+                fb_kwargs.pop("spk_model", None)
+                fallback_model = AutoModel(**fb_kwargs)
+            res = fallback_model.generate(**gen_kwargs)
+            chunk_with_speakers = False
+        else:
+            chunk_with_speakers = with_speakers
 
         chunk_segs = []
         for item in res:
             info = item.get("sentence_info") or []
-            if with_speakers and info:
+            if chunk_with_speakers and info:
                 for sent in info:
                     text = (sent.get("text") or sent.get("sentence") or "").strip()
                     if not text:
@@ -589,6 +618,11 @@ def transcribe(chunk_files: list[Path], hotwords: str = "", chunk_seconds: int =
             else:
                 chunk_segs.append({"text": text, "start": 0, "end": 0})
 
+        try:
+            cache_path.write_text(json.dumps(chunk_segs, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
         for seg in chunk_segs:
             seg["start"] += total_offset
             seg["end"] += total_offset
@@ -599,6 +633,17 @@ def transcribe(chunk_files: list[Path], hotwords: str = "", chunk_seconds: int =
 
     elapsed = time.time() - start_time
     print(f"\n✅ 转录完成: {len(all_segments)} 段, 总用时 {elapsed:.0f}s")
+
+    # 规范化时间轴：ASR 偶发 start>end 或顺序抖动，先修正再合并，否则成稿会出现
+    # 「161:10 之后紧跟 160:05」这类逆序段落（2026-12-06 实战）
+    fixed = 0
+    for seg in all_segments:
+        if seg["end"] < seg["start"]:
+            seg["end"] = seg["start"]
+            fixed += 1
+    all_segments.sort(key=lambda s: s["start"])
+    if fixed:
+        print(f"📌 修正 {fixed} 处 start>end 的时间戳")
 
     if with_speakers and any("spk" in s for s in all_segments):
         before = len(all_segments)
