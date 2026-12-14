@@ -1,0 +1,38 @@
+{
+  "title": "Understanding the backward pass through Batch Normalization Layer",
+  "display_title": "Understanding the backward pass through Batch Normalization Layer / 理解 Batch Normalization 层的反向传播梯度流",
+  "source_url": "https://kratzert.github.io/2016/02/12/understanding-the-gradient-flow-through-the-batch-normalization-layer.html",
+  "source_title": "Understanding the backward pass through Batch Normalization Layer",
+  "source_type": "article",
+  "language": "en",
+  "parent_id": "763095eff12240499cff5bb512de35b2",
+  "subtitle": "",
+  "author": "Frederik Kratzert",
+  "date": "2016-02-12",
+  "content_length": 14472,
+  "image_count": 13,
+  "images": [
+    "images/img_01_cfc16c2e.png",
+    "images/img_02_67e4f5f6.png",
+    "images/img_03_2b1820d9.png",
+    "images/img_04_46beb1c9.png",
+    "images/img_05_1663b726.png",
+    "images/img_06_8c17a975.png",
+    "images/img_07_a944b6c8.png",
+    "images/img_08_cf04e43c.png",
+    "images/img_09_fcaa1f84.png",
+    "images/img_10_390cfab3.png",
+    "images/img_11_c2d6eb5d.png",
+    "images/img_12_b151de75.png",
+    "images/img_13_70569ec4.png"
+  ],
+  "fetched_at": "2026-12-14T11:54:56.878630",
+  "verification": {
+    "ok": true,
+    "source_sha256": "8981793e7207a832fa4543eccf7f88aaea14097a911e0c77e19c67d45e88824e",
+    "markdown_image_references": 13,
+    "unique_local_images": 13,
+    "missing_local_images": 0,
+    "platform_noise_hits": []
+  }
+}
