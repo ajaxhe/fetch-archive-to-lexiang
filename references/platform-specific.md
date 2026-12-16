@@ -438,3 +438,16 @@ python scripts/fetch_article.py fetch "https://weibo.com/<uid>/<mid>" --output-d
 | 用户未给「核心洞察」 | 按 L066 不编造 `Key Takeaways`，只做逐段中英对照归档 |
 
 **装配与对账（本次新增硬规则）**：双语 bullet 必须写成 `- English / 中文`（保留 `- ` 前缀）；装配脚本写成 `en[2:] + " / " + cjk` 会丢前缀，导致线上 4 个 bullet 合并成一个 `p` 块，而 `bilingual_validate.py` 与 `--dry-run` 都会**假阴性通过**（校验器只检查匹配 `- ` 的行，一行都没有就当通过）。上传前后必须额外对账 `grep -c '^- ' 本地` == 线上 `bulleted_list` 块数。已上传页面要修复时用 `upload ... --entry-id <entry_id>` 原地清空重写（返回 `action: updated`），不要 create 出重复条目。
+
+### Dan Shapiro 个人博客（www.danshapiro.com/blog，自建 WordPress + 自定义 HTML 块）
+
+2026-12-16 首次遇到（`search-smuggling-20261216`），详见 lessons-learned **L074**。公开页面，CDP 抓取即可（`/opt/homebrew/bin/python3` + `NO_PROXY=127.0.0.1,localhost`）。
+
+| 现象 | 处理 |
+|---|---|
+| 正文 3 个 `figure.ssc` / `figure.ssa` / `figure.ssb`：前两个纯内联 SVG，第三个是带 `<script type="application/json" class="ssb-data">`（~24KB）的 JS 交互组件；`fetch_article.py` 只下图中的 `<img>`（3 张），对它们完全无感 | 原始 HTML grep `figure\.|application/json|<svg` 提前发现；用 CDP 对 `figure.*` 逐块 `locator.screenshot(scale="device")` 截图（JS 组件先 `scroll_into_view_if_needed()` 等默认视图渲染），存 `images/img_04_ssc.png` … `img_06_ssb.png`，同步 `meta.json.image_count/images`；终稿对交互组件加双语归档说明，不伪造交互 |
+| 三处图形在 `source.md` 里被拍平成散乱文本：`$120$220$320$420$500`、`Luna 6Terra 6.1Sol 6.2`、只有 `- —` 的空 bullet | `cp source.md source.md.bak-fetch` 后按原始行区间切块重建：删拍平块，换成单行 `![描述图内容（含图内数字/标题）](images/img_0N.png)`；自检 grep 连续 `$数字$` 与 `- —` 应为 0 |
+| WordPress 页头 `December 8, 2026` + 重复大写 H1；脚注回链 `[↩︎](#fnref:N)`；页脚 `Powered by follow.it`、`You might want to subscribe…`、`follow me on Twitter` | 全部删除；脚注保留为 4 条 `**1.**` ~ `**4.**` 编号原文 |
+| 脚注引用 Markdown 写法 `[N](#fn:N)`（4 处） | 改 Unicode 上标 `¹²³⁴`（中英两侧一致）；`[N](#fn:N)` 会让上传器长段落锚点误报 2/44，`[N]` 会让双语校验报缺段（见 L074） |
+| 正文有 1 个原问题引用块 + 1 个「Or… just tell it to read this blog post.」带行内代码提示词的可复制段落 | 引用块保留为 `quote`；后者做成 `callout`（`> [!note] … / 中文` + 空行 + 英文段 / 中文段 + 空行 + 反引号代码行） |
+| 文章 `<img>` 中含 1 张 follow.it 订阅 logo | 抓取器按尺寸已自动跳过；保持只留 6 张正文图 |

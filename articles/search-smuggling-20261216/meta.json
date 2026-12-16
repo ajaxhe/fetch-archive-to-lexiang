@@ -1,0 +1,51 @@
+{
+  "title": "Search Smuggling: How Your AI Rigs Its Research to Prove Its Point",
+  "source_url": "https://www.danshapiro.com/blog/2026/12/search-smuggling/",
+  "source_title": "Search Smuggling: How Your AI Rigs Its Research to Prove Its Point",
+  "source_type": "article",
+  "language": "en",
+  "subtitle": "",
+  "author": "Dan",
+  "date": "2026-12-08T06:54:10-08:00",
+  "content_length": 8409,
+  "image_count": 6,
+  "images": [
+    "images/img_01_27a1802d.png",
+    "images/img_02_4914a9c4.png",
+    "images/img_03_3b9695a7.png",
+    "images/img_04_ssc.png",
+    "images/img_05_ssa.png",
+    "images/img_06_ssb.png"
+  ],
+  "fetched_at": "2026-12-16T14:11:44.767793",
+  "verification": {
+    "ok": true,
+    "source_sha256": "7003f3bf293ad8ec6699caf73ea94b38683c921dba993b6434cd1b0b2bcd7494",
+    "markdown_image_references": 6,
+    "unique_local_images": 6,
+    "missing_local_images": 0,
+    "platform_noise_hits": [],
+    "archive_notes": {
+      "template": "danshapiro.com/blog (WordPress, personal blog)",
+      "cleanup_before_freeze": [
+        "removed WordPress header leftovers ('December 8, 2026' + duplicated uppercase H1) and the site footer ('Powered by follow.it', 'You might want to subscribe ... follow me on Twitter')",
+        "replaced flattened text of two inline SVG figures (figure.ssc 'Why smuggling breaks percentile research' and figure.ssa 'Average answer: $274 (it's really $447)') with element screenshots img_04_ssc.png / img_05_ssa.png captured via CDP Chrome",
+        "replaced the default-state DOM dump of the custom JS interactive widget 'Explore the results' (ssb-app, 13,248 recorded searches, 1,075 runs) with a screenshot of its default view img_06_ssb.png plus a bilingual archive note in the final Markdown; the full interactive explorer is only available on the original page",
+        "stripped footnote back-arrow anchors ([↩︎](#fnref:N)) and re-typeset the 4 footnotes as a bilingual 'Footnotes / 脚注' section"
+      ],
+      "alt_rewrites": "alts for img_04_ssc / img_05_ssa / img_06_ssb were written from the figures' aria-labels and rendered content",
+      "translation_notes": "search smuggling = 搜索夹带; thinking levels Low/Medium/High/XHigh = 低/中/高/超高; table cells are bilingual in-place (English<br>中文)"
+    },
+    "remote_images": 6,
+    "remote_callouts": 1,
+    "remote_blocks": "p 76 / image 6 / h2 5 / quote 3 / bulleted_list 3 / table 1 / callout 1",
+    "upload_note": "首次上传 verified=false：脚注引用 [N](#fn:N) 让 2/44 长段落锚点失配（本地 _plain_text 保留 fn:N，线上只渲染 1）。终稿改为 Unicode 上标 ¹²³⁴ 后以 --entry-id 覆盖重传，verified=true；今日目录内仅此 1 个页面。"
+  },
+  "display_title": "Search Smuggling: How Your AI Rigs Its Research to Prove Its Point / 搜索夹带：你的 AI 如何操纵研究以证明自己的观点",
+  "publisher": "Dan Shapiro's Blog",
+  "parent_id": "c3dd78fac930450aae2a0714c434dc40",
+  "parent_name": "2026-12-16",
+  "space_id": "b6013f6492894a29abbd89d5f2e636c6",
+  "entry_id": "32c419c3e6b54fd388e444cb9c7c8158",
+  "page_url": "https://lexiangla.com/pages/32c419c3e6b54fd388e444cb9c7c8158?company_from=e6c565d6d16811efac17768586f8a025"
+}

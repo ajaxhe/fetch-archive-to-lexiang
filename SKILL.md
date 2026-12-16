@@ -1,6 +1,6 @@
 ---
 name: fetch-archive-to-lexiang
-version: "4.6.12"
+version: "4.7.1"
 author: ajaxhe
 license: MIT
 category: research
@@ -55,6 +55,9 @@ requires:
 9. `mp.weixin.qq.com` 文章是强制例外：只调用乐享 MCP
    `file_create_hyperlink` 原生导入，禁止浏览器/WebFetch/脚本抓取，禁止生成工作包，
    禁止调用 Markdown uploader；接口失败时报告错误并停止，不得静默回退抓取。
+10. 非微信网页抓取的浏览器顺序固定（2026-12-16 起）：**先尝试当前 agent 的内置浏览器
+    操作**取回渲染后的 HTML 并走 `--from-html` 快照模式；内置浏览器不可用、取不到 HTML
+    或快照模式失败（退出码 2）才回退 playwright + CDP。不得跳过内置浏览器直接上 CDP。
 
 ## 统一工作包
 
@@ -89,11 +92,16 @@ requires:
    “微信公众号强制分支”；不得打开页面侦察正文或进入任何抓取逻辑。
 3. 非微信来源才侦察标题、作者、日期、语言、长度、图片数、媒体时长、付费墙和登录墙。
 4. 非微信网页有图片必须用抓取脚本下载，不能只依赖 WebFetch。
-5. 网页抓取默认使用 CDP：先检查已配置端口（默认 9222，实际端口记录在
-   `~/.fetch_article/cdp_port`）和有效 page target，复用已有浏览器上下文与登录态，
-   并在其中新开任务标签页；端口未启动时主动启动 CDP Chrome。CDP 连接失败
-   必须退出，禁止静默回退到无登录态的 Testing Chrome。只有用户明确要求隔离浏览器时
-   才使用 `--no-cdp`。
+5. **浏览器优先级（2026-12-16 起，L075）**：默认先尝试**当前 agent 内置的浏览器操作**
+   打开原文并取渲染后的 HTML，写入 `<work-dir>/_agent_snapshot.html`，交给
+   `scripts/fetch_article.py fetch "<URL>" --output-dir <DIR> --from-html <快照文件>`
+   （见 Step 1「网页抓取：内置浏览器优先」）。只有当内置浏览器不存在、只能拿到截图/纯文本
+   拿不到 HTML、页面打不开，或快照模式退出码为 2（失败可回退）时，才回退到
+   playwright + CDP 脚本路径（`fetch` 不带 `--from-html`）。回退细节（原默认路径，保留）：
+   先检查已配置端口（默认 9222，实际端口记录在 `~/.fetch_article/cdp_port`）和有效
+   page target，复用已有浏览器上下文与登录态，并在其中新开任务标签页；端口未启动时
+   主动启动 CDP Chrome。CDP 连接失败必须退出，禁止静默回退到无登录态的 Testing Chrome。
+   只有用户明确要求隔离浏览器时才使用 `--no-cdp`。
    本机实战补充（L051，修正 L050）：真 Chrome **可以**提供 CDP 端口，此前失败的真因是嵌套沙箱下 GPU
    进程起不来导致 Chrome 自杀（日志 `GPU process isn't usable. Goodbye.`）。需要登录态的付费来源
    （如 Lenny's 付费长文）必须走真 Chrome，做法是：①把日常 Chrome 的 `Local State` +
@@ -107,6 +115,8 @@ requires:
    并设 `NO_PROXY=127.0.0.1,localhost` 避免 CDP 探测被代理。
    启动 CDP 与执行抓取要写成同一条命令，跨 Bash 调用后台进程会被回收。
 6. 非微信来源确定新的独立工作目录，避免覆盖已有 `source.md`。
+7. Python 环境：执行抓取脚本用本机带 playwright 的解释器（如 `/opt/homebrew/bin/python3`）；
+   WorkBuddy 默认 `python3` 可能是内置运行时、没有 playwright。
 
 ### 付费墙：停等登录（L056）
 
@@ -133,7 +143,8 @@ requires:
 | 来源 | 处理方式 |
 |---|---|
 | 微信公众号 (`mp.weixin.qq.com`) | 强制调用乐享 MCP `file_create_hyperlink`；不抓取、不建工作包、不上传 Markdown |
-| 免费/付费网页 | `scripts/fetch_article.py fetch "<URL>" --output-dir <DIR>`（默认 CDP） |
+| 免费/付费网页（默认首选） | 当前 agent 内置浏览器取渲染后 HTML → `scripts/fetch_article.py fetch "<URL>" --output-dir <DIR> --from-html <快照.html>`（不连 CDP） |
+| 网页（回退路径） | 内置浏览器不可用 / 拿不到 HTML / 快照模式 exit 2 → `scripts/fetch_article.py fetch "<URL>" --output-dir <DIR>`（playwright + CDP） |
 | X.com 长文（Article） | `scripts/x_article_fetch.py "<URL>" --output-dir <DIR> --cdp-port <端口>`（见 `references/platform-specific.md`） |
 | YouTube | `scripts/yt_download_transcribe.py "<URL>" --output-dir <DIR>` |
 | 播客 | `scripts/podcast_to_lexiang.py "<URL>" --output-dir <DIR>` |
@@ -158,10 +169,63 @@ name = "<可选；已可靠获知标题时才传，禁止为取标题而抓取�
    uploader 和 block 二次写入。** 接口不可用、返回失败或验证不通过时，报告错误并停止；
    不得调用 `fetch_article.py`、WebFetch、Playwright/CDP 或通用网页导入作为降级。
 
+### 网页抓取：内置浏览器优先（默认首选，2026-12-16 起，L075）
+
+大多数 agent（WorkBuddy、Codex、Claude Code 等）已内置浏览器操作能力。网页抓取的默认
+第一步是先用自己的浏览器工具打开原文；只有它不行时才动用 playwright + CDP。
+
+1. **打开页面**：用当前 agent 自带的浏览器工具导航到原文（WorkBuddy：内置浏览器 /
+   `workbuddy-browser-use`，或 `agent-browser` CLI 的 `open/snapshot/eval`；其他 agent 用
+   各自的浏览器工具；没有内置浏览器能力 → 直接跳到第 6 步回退）。
+2. **等人和内容都齐**：等渲染完成；**滚到页底触发懒加载**再滚回顶部（不滚动会缺懒加载
+   图片/正文）；关掉挡住正文的 cookie/订阅弹窗；如页面是「展开全文 / 显示更多」这类折叠
+   内容，先点开。若页面显示付费墙或登录墙，不要再取 HTML，按「付费墙：停等登录」处理
+   （用户确认登录后走 CDP 模式再抓）。
+3. **取渲染后的 HTML**：对页面求值取 `document.documentElement.outerHTML`（前面补
+   `<!DOCTYPE html>`），或仅取正文容器 `outerHTML`（脚本会补 `<html><body>` 外壳）。
+   写入 `<work-dir>/_agent_snapshot.html`（UTF-8）。**只拿得到截图、可访问性快照或
+   `innerText` 纯文本时不算取到 HTML**：不要手工拼 Markdown，直接进第 6 步回退。
+   WorkBuddy 内置 `agent-browser` CLI 一行取法（已实测）：`agent-browser open "<URL>"` →
+   `agent-browser wait --load load` → eval 滚到底再滚回顶部 →
+   `agent-browser eval "JSON.stringify('<!DOCTYPE html>'+document.documentElement.outerHTML)"`
+   （输出是 JSON 字符串，用 `json.loads` 解码写文件）→ `agent-browser close`。
+4. **运行快照模式**（脚本以真实 URL 为 base 回放快照，屏蔽页面脚本/XHR，图片与样式仍联网
+   下载；提取、图片下载、Markdown 转换、校验与 CDP 路径完全相同）：
+
+```bash
+python3 scripts/fetch_article.py fetch "<URL>" \
+  --output-dir "<work-dir>" \
+  --from-html "<work-dir>/_agent_snapshot.html"
+```
+
+5. **按退出码分流**：
+   - `0` 成功：工作包已生成，`meta.json.fetch_mode == "agent_browser_html"`、
+     `verification.snapshot_html_sha256` 记录快照指纹；按正常流程进入 Step 2。
+   - `2` 快照模式失败（`SNAPSHOT_MISSING/EMPTY`、提取过短、`SNAPSHOT_IMAGE_DOWNLOAD_FAILED`
+     等）：脚本已自动清理 staging，`<work-dir>` 里不会留半成品 → 执行第 6 步回退。
+   - `3` `PAYWALL_LOGIN_REQUIRED`：按「付费墙：停等登录」处理，不要重试快照模式。
+   - `4` 微信公众号：不应进入本路径，改用 Step 1 微信强制分支。
+   - `5` 目标目录已有内容不同的 `source.md`：换新的工作目录，不要回退覆盖。
+6. **回退 playwright + CDP**（同一条命令）：
+
+```bash
+python3 scripts/fetch_article.py fetch "<URL>" --output-dir "<work-dir>"
+```
+
+   默认即 `--cdp`（复用真实 Chrome 登录态，细节见 Step 0 第 5 条）；只有用户明确要求
+   隔离浏览器才加 `--no-cdp`。回退时在交付说明里写一句原因（例如「内置浏览器无法导出
+   HTML」/「快照模式图片需登录态，已回退 CDP」）。
+
+**边界**：快照模式没有浏览器登录态，需要登录才能下载的图片会触发
+`SNAPSHOT_IMAGE_DOWNLOAD_FAILED` 并应回退 CDP；内嵌 iframe 正文或需点击展开的内容，要在
+第 2 步交互后再取 HTML；每篇网页都应先试内置浏览器，但**微信公众号、YouTube、播客、
+X.com 长文**仍按各自既有分支，不套用本流程。若内置浏览器能打开但反复取不到完整正文
+（如反爬挑战页、Cloudflare 验证），直接说明并回退 CDP，不要反复刷新耗时间。
+
 三个抓取/转录脚本均以 `source.md` + `meta.json` 为标准输出。YouTube 和播客同时保留
 下载媒体、ASR 中间产物；它们不翻译、不上传 Markdown。
 
-网页抓取默认使用快速保真模式：Substack 以 `domcontentloaded` + 正文条件等待替代固定
+网页抓取使用快速保真模式：Substack 以 `domcontentloaded` + 正文条件等待替代固定
 等待，图片并行下载，调试截图默认关闭（排障时显式加 `--debug-screenshot`）。
 `meta.json.verification` 必须满足 `ok=true`、图片引用/本地文件对账一致且
 `platform_noise_hits=[]`；Agent 优先读取该紧凑报告，校验通过时不要为重复确认而读取整篇
@@ -274,7 +338,9 @@ python3 scripts/upload_video_via_openapi.py "<媒体文件>" \
 □ 富元素由 uploader 直接渲染，无常规 MCP 二次渲染
 □ 文档目录、去重结果和 VOD 媒体目录正确
 □ 人工增量修复已同步本地最终 Markdown
-□ 浏览器抓取复用了 CDP 上下文；未启动 Google Chrome for Testing（仅当来源无需登录态、且真 Chrome 的 CDP 端口在本机无法拉起时才可兜底，且必须在交付说明中标注该偏差，见 L050）
+□ 网页抓取已先尝试 agent 内置浏览器 HTML 快照（--from-html）；meta.json.fetch_mode 记录了实际模式（agent_browser_html / cdp / playwright），回退 CDP 时已在交付说明写明原因
+□ 快照模式：取的是渲染后的完整 HTML（不是截图/纯文本），懒加载内容已滚动加载；若为回退 CDP：复用了 CDP 上下文，未启动 Google Chrome for Testing（仅当来源无需登录态、且真 Chrome 的 CDP 端口在本机无法拉起时才可兜底，且必须在交付说明中标注该偏差，见 L050）
+□ 网页快照文件 _agent_snapshot.html 不进入最终交付（工作包只保留 source.md / images/ / meta.json / 最终 Markdown；快照可留作排障或删除），未手工用内置浏览器拼接 Markdown
 □ 付费墙或登录墙：发现后已停住，未把预览当全文，未注入 Cookie、未改抓其他 URL、未在用户确认登录前重试；确认后只抓了一次。得到来源须 `has_authority=true`，且正文不再含「剩余 N%，继续学习」（见 L056）
 □ 播客：同说话人连续发言与短暂停顿已合并为大段；开场白只有少数大段
 □ 播客：每段明确标注“主持人/嘉宾”（有姓名则用姓名）；开场白未与第一问粘连
@@ -316,7 +382,7 @@ python3 scripts/upload_video_via_openapi.py "<媒体文件>" \
 
 | 脚本 | 职责 |
 |---|---|
-| `fetch_article.py` | 网页抓取，生成 `source.md`、`images/`、`meta.json` |
+| `fetch_article.py` | 网页抓取，生成 `source.md`、`images/`、`meta.json`；`--from-html <快照>` 为内置浏览器快照模式（默认首选），不带该参数为 playwright + CDP 回退路径 |
 | `x_article_fetch.py` | X.com 长文（Article）专用抓取：解析 Draft.js 块结构，还原段落/小标题/列表与封面图 |
 | `yt_download_transcribe.py` | YouTube 下载、转录、Show Notes、标准工作包 |
 | `podcast_to_lexiang.py` | 播客下载、转录、Show Notes、标准工作包 |

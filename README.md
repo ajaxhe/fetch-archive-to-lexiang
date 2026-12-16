@@ -67,10 +67,23 @@ scripts/
 
 ### 抓取文章
 
+默认首选：agent 先用内置浏览器打开原文并把渲染后的 HTML 存盘，再交给快照模式（不连 CDP）：
+
+```bash
+python3 scripts/fetch_article.py fetch "<URL>" --output-dir <工作目录> \
+  --from-html <工作目录>/_agent_snapshot.html
+```
+
+内置浏览器不可用 / 取不到 HTML / 快照模式失败（退出码 2）时，回退 playwright + CDP：
+
 ```bash
 python3 scripts/fetch_article.py fetch "<URL>" --output-dir <工作目录>
 python3 scripts/fetch_article.py fetch "<URL>" --output-dir <工作目录> --cdp
 ```
+
+快照模式退出码：`0` 成功；`2` 可回退 CDP；`3` 付费墙/登录墙（按付费墙规则停等登录）；
+`4` 微信公众号不走抓取；`5` 目标目录已有不同 `source.md`（换新目录）。`meta.json.fetch_mode`
+记录实际模式：`agent_browser_html` / `cdp` / `playwright`。
 
 ### YouTube
 

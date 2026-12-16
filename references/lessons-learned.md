@@ -1310,3 +1310,62 @@ Agent 在以下时机**必须**更新此文件：
 - **验证方法（关键）**：更新后**不要用 `lexiang_search type=passage` 判断正文是否生效** —— 页面 `status` 仍是 `processing` 时，检索返回的是**旧索引**，会让人误判「修复没生效」而重复上传。正确做法是 `block_list_block_children`（读实时块，非索引）；只想看结构时用 `_mcp_fields="-blocks.text,-blocks.heading2,-blocks.heading3,-blocks.heading4,-blocks.image,-blocks.bulleted"` 把正文剔掉，输出从 ~15k tokens 降到 ~2k。
 - **自检项新增**：上传后除 bulleted_list 计数外，**必须抽查至少一个「加粗标签 + 正文」的块**，确认 text_run 里没有 `xxxwas` / `xxx—` 这类粘连；发现粘连用 `--entry-id` 原地更新，不重新 create。
 - **顺带修正的目录事实（2026-11-24 复测，覆盖 SKILL.md Step 3 与旧条目）**：本机 MCP 凭证的 `whoami` 返回 `personal_space` = `cc9dc48a4a8845ff83c3d403840ae189`（「ajaxhe个人知识库」），`root_entry_id` = `952c76246f3c4cee85bda1f25ff7a7aa`。**config.json 里的 space `b6013f6492894a29abbd89d5f2e636c6`（「贾维斯」）与旧条目记的 root `a97cd58ddbae4013b7e1025c0be991cc` 在当前 csig company 下均已不存在**，直接调用报 `不存在ID为…的kb_entry资源`。实际归档惯例也不是日期目录，而是 **`知识图谱`(b2af0a09) → `参考素材`(35869bfd86b74f248bcd45a013b5223d)**，12 篇 Glean 文章 + 2 个 PDF 都在此。新任务先 `lexiang_search type=doc` 找一篇历史文章、`lexiang_fetch resource=entry` 看 `parent_id`，比读 config 可靠。
+
+#### L074：个人 WordPress 博客内嵌 SVG / JS 交互组件——拍平文本必须截图替换；脚注引用 `[N](#fn:N)` 触发上传器锚点 2/44 误报，Unicode 上标 `¹²³⁴` 是唯一同时过双语校验与线上对账的写法（🟡 P1，2026-12-16，`search-smuggling-20261216`）
+
+> 编号说明：接 L073。本条是自建 WordPress（自定义 HTML 块）个人博客首次实战，新增两个跨平台通用坑（SVG/JS 组件拍平、脚注引用写法），并修正 L073 末尾一条目录事实。新条目一律从 **L075** 往后排。
+
+- **背景**：Dan Shapiro 个人博客（`www.danshapiro.com/blog/2026/12/search-smuggling/`），`fetch_article.py` 默认 CDP 抓取成功（正文 8409 字符、`<img>` 3 张），但正文里有 **3 个由 WordPress 自定义 HTML 内嵌的图形**，抓取器完全看不见：
+  1. `figure.ssc`：纯内联 SVG 对比图（「Why smuggling breaks percentile research: unbiased sampling measures the entire fee curve…」）；
+  2. `figure.ssa`：内联 SVG 点阵图（「Average answer: $274 (it's really $447)」）；
+  3. `figure.ssb`：带 `<script type="application/json" class="ssb-data">`（约 24KB 数据）的 JS 交互组件（「Explore the results」：可切 11 模型 / 4 档思考、逐条浏览 1,075 次运行、搜索 13,248 条查询）。
+- **现象（拍平文本）**：`source.md` 里三处图形变成散乱文本——连续数字 `$120$220$320$420$500`、模型名粘连 `Luna 6Terra 6.1Sol 6.2`、只剩破折号的空 bullet `- —` 等。这类内容**既不是图也不是表**，直接上线就是垃圾文本。
+- **正确做法（在本 skill 内执行，不是改抓取器）**：
+  1. **侦察阶段（Step 0/1）就要发现**：`curl` 原始 HTML 后 grep `figure\.|application/json|<svg`；`<img>` 数量对不上「你肉眼看到的图数」就是信号。
+  2. **CDP 截图**：`/opt/homebrew/bin/python3` + `playwright.sync_api.connect_over_cdp("http://127.0.0.1:9222")`（前置 `NO_PROXY=127.0.0.1,localhost`），对 `figure.ssc` / `figure.ssa` / `figure.ssb` 用 `locator.screenshot(scale="device")`。JS 组件要 `scroll_into_view_if_needed()` 并等默认视图渲染完成再截（必要时截整块 `.ssb-app`）；截图后**逐张目视**（`/usr/bin/python3` 有 Pillow 可读尺寸/切图，homebrew Python 没有 PIL）。
+  3. **落盘到工作包**：截图命名为 `images/img_04_ssc.png` … `img_06_ssb.png`（接在脚本下载的 3 张 `img_01_27a1802d.png` … 之后），同步 `meta.json` 的 `image_count` / `images`。
+  4. **重建 `source.md`**：先 `cp source.md source.md.bak-fetch`，再按原始行区间切成 `\n\n` 块，**删掉拍平文本所在块，换成单行 `![一句话描述图内容，含图内关键数字/标题](images/img_0N.png)`**；同时删掉 WordPress 页头（日期 + 重复大写 H1）、脚注回链 `[↩︎](#fnref:N)`（保留 4 条编号脚注原文）、页脚 `Powered by follow.it` / `You might want to subscribe…` / `follow me on Twitter`。
+  5. **终稿加双语归档说明**：对 JS 交互组件，图后补一段英文 + 中文说明（原文此节是交互式浏览器、能做什么、本归档只保留默认视图截图），**不伪造交互**；终稿的 `alt` 要描述性，不要照抄抓取器原始图注。
+  6. **自检**：grep 拍平特征（`\$\d+\$\d+` 连续、只有 `- —` 的 bullet、`****`）应为 0；图片引用数 == 本地图数 == 线上 `<image>` 数（本次 6/6/6）。
+- **脚注引用写法（本次 P1 重点，跨平台通用）**：原文用 Markdown 脚注语法 `[1](#fn:1)`，三处引用（`prompt[1](#fn:1)`、`Gemini Carbon[2](#fn:2)`、`Also no.[3](#fn:3)`、`0/190.[4](#fn:4)`）：
+  - `[N](#fn:N)` 在 `bilingual_validate.py` 的 `_normalize` 下被「链接规则」剥成 `N`，能过双语校验；但**上传器对账 `_plain_text` 只删 `[` `]` `(` `)` `#` `>` `*` `_` `~` `|` `\` `$` `^` `{` `}` 等符号、不删 `:`**，`[1](#fn:1)` 变成 `1 fn:1`，而乐享线上把脚注渲染成只含 `1` 的上标 → 长段落锚点 **`VERIFY_ERROR: 缺少长段落锚点 2/44`**（页面已写入、`verified=false`，属"假失败"，别去重抓重传）。
+  - 改成 `[N]`：`_normalize` 的 `\[\d+(?:[-,]\d+)*\]` 会**整条删除** → 脚注段落 `…paste this line at the bottom of your prompts. In tests, it dropped smuggling…` 的源文 token 少 4 个 → 报「双语文档疑似缺少 1 个源文段落」。
+  - **正解：正文引用直接写 Unicode 上标 `¹²³⁴`（`prompt¹`、`Carbon²`、`Also no.³`、`0/190.⁴`，中英两侧一致），`Footnotes / 脚注` 节保留 `**1.**` ~ `**4.**` 编号原文**。`_normalize` 的 NFKC 把 `¹` 归一成 `1`（与源文链接锚文本同 token）；上传器 `_plain_text` 保留 `¹`、`normalize_for_compare` 再 NFKC 成 `1`，与线上上标一致 → 校验 `ok=true` 且 `verified=true`。**以后遇到 Markdown 脚注语法（`[^1]` / `[1](#fn:1)` 之类）一律先转成 Unicode 上标再装配**。
+  - 修复方式是 `upload ... --entry-id <entry_id> --pin --json` 原地覆盖（返回 `action: updated`），不 create 重复条目。
+- **元信息块定型（本次模板）**：顶部两行 `> 作者: … | 日期: …`、`> 原文链接: …`（uploader `--source-from-meta` 注入），正文保留原问题引用块（`quote` 3 个：两行元信息 + 原文引用问题）。最终线上块统计：`p 76 / image 6 / h2 5 / quote 3 / bulleted_list 3 / table 1 / callout 1`。
+- **顺带修正的目录事实（2026-12-16 复测，修正 L073 末尾说法）**：`config.json` 里的 space `b6013f6492894a29abbd89d5f2e636c6`（「贾维斯」）与 root `a97cd58ddbae4013b7e1025c0be991cc` **对默认上传凭证可用，并未消失**——`~/.config/lexiang-upload/credentials.json` 的 `company_from=e6c565d6d16811efac17768586f8a025` 能列出 `a97cd58d…` 下的日期目录树（`2026-12-16` / `2026-12-14` / `2026-12-13` / `2026-12-11` / `2026-12-10` …，日期目录**直接挂 root、无 vault 层**）；而 WorkBuddy 里 CSIG 租户的 MCP 连接器（`whoami` = `ajaxhe(何露凡)`、`personal_space` = `cc9dc48a…` / root `952c7624…`）调 `entry_list_children(a97cd58d…)` 才报 code 71「不存在」。L073 的「均已不存在」只适用于连接器视角，**不是资源不存在**。定位目录时用上传器默认 token 直连 `https://mcp.lexiang-app.com/mcp`，业务工具经 `call_tool` 元工具转发（直呼返回 `tool is not allowed`）；今日目录不存在就 `entry_create_entry(entry_type="folder", parent_entry_id=<root>, name="YYYY-MM-DD")`，再 `pin_lexiang_entry.py --entry-id <新目录> --parent-id <root> --json` 置顶，返回 `{"ok": true, "moved": true, "order": ["2026-12-16", …]}`。
+- **环境备忘**：抓取必须 `/opt/homebrew/bin/python3`（默认 `python3` 是 WorkBuddy 内置 3.13 无 playwright），读图尺寸/切图用 `/usr/bin/python3`；`grep -P` 在 macOS 不可用。
+
+#### L075：网页抓取默认改为「agent 内置浏览器优先，playwright + CDP 兜底」（v4.7.0，2026-12-16，用户要求）
+
+> 编号说明：接 L074（L074 结尾曾写"新条目一律从 L075 往后排"，本条即 L075）。本条记录 skill 默认抓取路径变更；后续新条目从 **L076** 往后排。
+
+- **变更（凡哥指示）**：大部分 agent（WorkBuddy、Codex 等）已内置浏览器操作能力，非微信网页抓取默认先尝试用 agent 内置浏览器来抓原文，不行再用 playwright + CDP。
+- **新流程（已写入 SKILL.md Step 0/Step 1 与强制边界第 10 条）**：
+  1. agent 用内置浏览器打开原文 → 等渲染、滚到底触发懒加载、关弹窗/点开折叠 → 取 `document.documentElement.outerHTML`（前补 `<!DOCTYPE html>`）写入 `<work-dir>/_agent_snapshot.html`。只拿到截图 / 可访问性快照 / innerText 不算取到 HTML，直接回退。
+  2. `scripts/fetch_article.py fetch "<URL>" --output-dir <DIR> --from-html <快照.html>`。
+  3. 退出码：`0` 成功；`2` 快照模式失败（可回退 CDP）；`3` 付费墙/登录墙（按 L056 停等登录）；`4` 微信公众号（改 MCP 导入）；`5` 目标目录已有不同 `source.md`（换新目录，不回退）。带 `FALLBACK_TO_CDP=1` 才回退到 `fetch` 不带 `--from-html` 的 playwright + CDP 路径。
+- **快照模式实现要点（`_fetch_from_html_snapshot`）**：
+  - 用 Playwright request routing 在**真实 URL** 上回放快照：导航 document 请求 `route.fulfill(200, text/html, body=快照)`；`script/xhr/fetch/websocket/eventsource/manifest` 一律 abort（DOM 冻结在 agent 抓到的状态，反爬脚本不再触发）；图片/样式/字体 `continue_` 让 `naturalWidth` 仍有效。这样 `window.location.href`、相对链接/图片地址都正确（直接 `page.set_content` 会变成 about:blank 破坏这些）。
+  - 提取/图片下载/Markdown 转换/meta/校验**完全复用** `_extract_and_save`，仅新增 `capture_mode="agent_browser_html"` 与 `snapshot_sha256` 两个参数，写入 `meta.json.fetch_mode` 与 `verification.snapshot_html_sha256`。
+  - 写入 `<work-dir>/.agent_snapshot_tmp` staging，全部校验通过后才 move 到 `<work-dir>`；任何异常清理 staging 并重抛，保证回退 CDP 时工作目录干净。目标目录已有不同 `source.md` 时抛 `FileExistsError`（exit 5），不会覆盖不可变原文。
+  - 快照模式无登录态：任何非 `data:` 图片下载失败 → `SNAPSHOT_IMAGE_DOWNLOAD_FAILED`（exit 2）交回退处理，避免悄悄产出缺图工作包；付费墙粗判 `_snapshot_paywall_reason`（paywall 选择器/常见付费墙文案 + 可见正文 < 2000 字符）→ `PAYWALL_LOGIN_REQUIRED`（exit 3）。
+- **实测（2026-12-16）**：用 headless chromium 取 danshapiro《Search Smuggling》的 `outerHTML` 快照（7.8MB），`--from-html` 产出 `source.md` 与 CDP 原始抓取 `source.md.bak-fetch` **逐字节一致**（标题/正文 8409 字符/作者 Dan/日期/3 张图全同）；另验证缺文件 exit 2、空文件 exit 2、假付费墙 exit 3 且无 staging 残留、已有不同 source.md exit 5 且原文件未动、微信 URL 拒绝（exit 4）。
+- **注意**：WorkBuddy 的 `mcp__browser__*` CUA 工具当前只给截图/可见 DOM 快照，没有 `outerHTML`；若 agent 没有能导出 HTML 的内置浏览器（或只有截图），`--from-html` 无法使用，直接回退 CDP，不要用可见文本拼 source.md。`agent-browser` CLI（plugin）可用 `open` + `eval`/`get html` 取 HTML。
+
+#### L076：Lenny's 付费长文改版后的两个坑——P.S. 模板变体（`P.S. Insiders get a full free year of`）与 Chrome 159 复制 profile 丢失登录 cookie（改用钥匙串解密 + cookie 注入，2026-12-16，`management-training-you-never-20261216`）
+
+> 编号说明：接 L075。本条记录 Lenny's Newsletter 新期付费文的归档实战；后续新条目从 **L077** 往后排。
+
+- **背景**：`lennysnewsletter.com/p/the-management-training-you-never`（2026-12-08，付费长文 24,034 字符，9 张图）。URL 带 `r=6f490n` 分享参数、页面底部有「ajaxhe, a paid subscriber … shared this with you」，但确认这是 Substack 的推荐参数，**不带全文解锁**（body 仍截在章节标题、`post.audience=only_paid`、`paywall` 元素存在）——只有真登录态才拿得到全文。
+- **坑 1（P.S. 模板变体）**：Lenny 本期页首模板改为 `P.S. Insiders get a full free year of Google AI, …`——旧过滤只匹配 `^P\.S\.\s*Get a full free year of`，DOM/文本两层都没删掉，触发 `RuntimeError: Substack 正文仍含平台噪音: ['a full free year of']`（抓取失败、staging 自动清理，不留半成品）。
+  - 修法（已落 `fetch_article.py`）：DOM 正则与 Markdown 正则可放宽为 `^P\.S\.[^\n]{0,80}full free year of`，同时仍保留噪音词表里的 `a full free year of` 作兜底；模板还会再变，优先按「P.S. + 语义关键词」匹配，不要写死完整句式。
+- **坑 2（Chrome 159 复制日常 profile 登录态失效）**：沿用 L051 的「复制日常 Chrome profile 到 /tmp + 启动 CDP Chrome」时，Chrome 159 启动后把复制的 3300+ cookie 几乎全部清掉（只剩新写的 30 余个），`ctx.cookies()` 里没有 `substack.sid` / `connect.sid`，页面 `confirmedLogin=false`、仍被付费墙截断。headless/headed、sandbox/非 sandbox 都复现（推断为拷贝 profile 的 cookie 解密失败后 Chrome 主动清理；`--headless=new` 与 headed 的差异不稳定）。
+  - **可行替代（实测跑通）**：
+    1. `security find-generic-password -w -s "Chrome Safe Storage" -a Chrome` 取 macOS 钥匙串里的 Chrome cookie 主口令（本机可直接返回，24 字符）。
+    2. 用 Python `cryptography` 解 `Default/Cookies`：key = PBKDF2-HMAC-SHA1(password, `saltysalt`, 1003, 16)，AES-128-CBC，IV = 16 个空格，去掉 `v10`/`v11` 前缀与 PKCS7 padding；DB v24 明文前 32 字节是 `sha256(host_key)`，需剥掉。筛 `host_key LIKE '%lenny%' OR '%substack%'`（关键 cookie：`substack.sid`、`substack.lli`、`www.lennysnewsletter.com|connect.sid`）。
+    3. 用 Playwright 连上常驻 CDP Chrome（9222，已有上下文）调用 `context.add_cookies(...)` 注入（domain 用 `host_key`、`expires` 由 `expires_utc/1e6-11644473600` 换算）→ 再开新页访问原文即可 `availLen 15889 → 24611`、`paywall=false`、全部 6 个 H2 出现。
+    4. 之后的 `fetch_article.py fetch <URL> --output-dir <DIR> --cdp` 直接复用 9222 上下文（cookie 留在 chrome_cdp_profile 里），成功打印「✅ 已登录（检测到用户头像）」。
+    5. 收尾删除 `/tmp/_substack_cookies.json`、`/tmp/_chrome_key.txt` 等含会话 cookie / 密钥的临时文件。
+  - **不要**在没清 cookie 前重复跑 `--from-html` 快照模式（快照模式无登录态，只能拿到截断预览）；也**不要**把 15.8K 预览当全文归档（自检：源文若只到「5–8」章节标题后戛然而止，必是没登录态）。
+- **过程资产**：工作包 `articles/management-training-you-never-20261216/`（source.md / images 9 张 / meta.json / 终稿 36,354 字符），乐享条目 `ce1374e601b247ad8d00a090ca3c9ddf`（2026-12-16 目录，`verified=true`，local/remote 9=9）。

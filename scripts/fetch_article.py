@@ -1025,7 +1025,7 @@ def _strip_substack_archive_noise(markdown: str, author: str = "") -> str:
         count=1,
     )
     markdown = re.sub(
-        r"^P\.S\.\s*Get a full free year of[^\n]*\n+",
+        r"^P\.S\.[^\n]*full free year of[^\n]*\n+",
         "",
         markdown,
         flags=re.MULTILINE,
@@ -1075,10 +1075,13 @@ async def _extract_and_save(
     is_webflow: bool = False,
     is_substack: bool = False,
     debug_screenshot: bool = False,
+    capture_mode: str = "cdp",
+    snapshot_sha256: str = "",
 ) -> str:
     """Extract article content, download images, convert to Markdown, and save.
 
-    This is the shared extraction logic used by both CDP mode and cookie-injection mode.
+    This is the shared extraction logic used by CDP mode, cookie-injection mode
+    and the agent-browser HTML snapshot mode (--from-html).
     Returns the path to the saved source.md.
     """
     await _prepare_every_article(page)
@@ -1125,7 +1128,7 @@ async def _extract_and_save(
         // Lenny's Newsletter fixed intro / perk P.S. / closing CTA (L041).
         // Must strip in DOM before markdown conversion; bilingual validation
         // forbids deleting source paragraphs later.
-        const lennyNoiseRe = /^(👋\\s*Hey there,\\s*I[’']m Lenny|👋\\s*Hello and welcome to this week[’']s edition|P\\.S\\.\\s*Get a full free year of|If you[’']re finding this newsletter valuable|If anyone in your life would benefit from this newsletter)/i;
+        const lennyNoiseRe = /^(👋\\s*Hey there,\\s*I[’']m Lenny|👋\\s*Hello and welcome to this week[’']s edition|P\\.S\\.[^\\n]{0,80}full free year of|If you[’']re finding this newsletter valuable|If anyone in your life would benefit from this newsletter)/i;
         const sincerelyRe = /^Sincerely,?\\s*$/i;
         const authorWaveRe = /^[A-Za-z][A-Za-z .'-]{0,40}\\s*👋\\s*$/;
         const giftLinkRe = /^Give a gift subscription/i;
@@ -1559,6 +1562,20 @@ async def _extract_and_save(
         if result is not None
         for src, local_rel in [result]
     }
+    if capture_mode == "agent_browser_html":
+        # 快照模式没有浏览器登录态：图片下不动通常意味着需要 Cookie/登录，
+        # 这种半成品不能当成功，交由调用方回退 CDP 模式重抓。
+        failed_srcs = [
+            img_info["src"]
+            for img_info, result in zip(image_elements, download_results)
+            if result is None and img_info.get("src") and not str(img_info.get("src")).startswith("data:")
+        ]
+        if failed_srcs:
+            raise RuntimeError(
+                f"SNAPSHOT_IMAGE_DOWNLOAD_FAILED: {len(failed_srcs)} 张图片无法在无登录态下下载"
+                f"（可能是签名 URL / 防盗链 / 需登录），例如: {failed_srcs[:3]}。"
+                "请回退 CDP 模式重抓。"
+            )
 
     # Convert HTML to Markdown
     print("📝 正在转换为 Markdown...")
@@ -1891,6 +1908,7 @@ async def _extract_and_save(
         "image_count": len(archived_images),
         "images": archived_images,
         "fetched_at": _dt.datetime.now().isoformat(),
+        "fetch_mode": capture_mode,
         "verification": {
             "ok": True,
             "source_sha256": source_sha256,
@@ -1898,6 +1916,7 @@ async def _extract_and_save(
             "unique_local_images": len(archived_images),
             "missing_local_images": 0,
             "platform_noise_hits": noise_hits,
+            **({"snapshot_html_sha256": snapshot_sha256} if snapshot_sha256 else {}),
         },
     }
     meta_path = output_path / "meta.json"
@@ -1914,24 +1933,224 @@ async def _extract_and_save(
     return str(md_path)
 
 
+# ══════════════════════════════════════════════════════════════════════
+# Agent-browser HTML snapshot mode (--from-html, 2026-12-16)
+# ══════════════════════════════════════════════════════════════════════
+# 默认首选路径：agent 先用「自己内置的浏览器操作」打开原文（真实渲染、
+# 可滚动/等懒加载/处理 cookie 弹窗/人工登录），把渲染后的完整 HTML
+# （document.documentElement.outerHTML，或带 <body> 的片段）存盘，再交给
+# 本脚本的 --from-html 走同一套提取 / 图片下载 / Markdown 转换 / 校验。
+# 内置浏览器不可用或快照模式失败时，才回退到 playwright + CDP（fetch 默认行为）。
+
+_SNAPSHOT_STAGING_DIRNAME = ".agent_snapshot_tmp"
+
+
+async def _snapshot_paywall_reason(page) -> str:
+    """Generic paywall / login-wall check on the agent-captured HTML snapshot."""
+    try:
+        info = await page.evaluate(
+            """() => {
+                const body = document.body ? (document.body.innerText || '') : '';
+                const payEl = document.querySelector(
+                    '[data-testid="paywall"], .paywall, [class*="paywall"]'
+                );
+                const markers = [
+                    'This post is for paid subscribers',
+                    'This post is for paying subscribers',
+                    'Subscribe to read',
+                    'Upgrade to paid',
+                    'Create an account to read',
+                ];
+                const hit = markers.find(m => body.includes(m)) || '';
+                const contentEl = document.querySelector(
+                    '.available-content, article, .post-content, .body, #js_content'
+                );
+                const contentLength = contentEl ? contentEl.innerText.length : 0;
+                return { hasPaywall: !!payEl || !!hit, marker: hit, contentLength };
+            }"""
+        )
+    except Exception:
+        return ""
+    if info and info.get("hasPaywall") and info.get("contentLength", 0) < 2000:
+        return (
+            "页面疑似付费墙/登录墙（"
+            f"{info.get('marker') or '命中 paywall 元素'}，可见正文 {info.get('contentLength', 0)} 字符）"
+        )
+    return ""
+
+
+async def _fetch_from_html_snapshot(
+    url: str,
+    snapshot_path: str,
+    output_dir: str,
+    debug_screenshot: bool = False,
+):
+    """Build the standard work package from an agent-captured HTML snapshot.
+
+    The snapshot is served back at the real URL through Playwright request
+    routing (no network navigation, no CDP, no login state), so relative URLs
+    and window.location behave like the live page while the DOM stays frozen at
+    exactly what the agent captured. Scripts/XHR are blocked; images/styles are
+    still fetched from the network so naturalWidth keeps working.
+
+    Everything is written into a staging dir and only moved into output_dir
+    after extraction + verification succeed, so the caller can safely fall back
+    to CDP mode with a clean output directory.
+    """
+    from playwright.async_api import async_playwright
+
+    if _is_wechat_article(url):
+        raise RuntimeError(
+            "WECHAT_MCP_ONLY: 微信公众号文章必须走乐享 MCP file_create_hyperlink，禁止抓取。"
+        )
+
+    snapshot_file = Path(snapshot_path).expanduser().resolve()
+    if not snapshot_file.is_file():
+        raise RuntimeError(f"SNAPSHOT_MISSING: 找不到 HTML 快照文件 {snapshot_file}")
+    html = snapshot_file.read_text(encoding="utf-8", errors="replace").strip()
+    if not html:
+        raise RuntimeError("SNAPSHOT_EMPTY: HTML 快照为空")
+    if not re.search(r"<html[\s>]", html, re.IGNORECASE):
+        html = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8"></head>'
+            f"<body>{html}</body></html>"
+        )
+    elif not html.lower().startswith("<!doctype"):
+        html = "<!DOCTYPE html>\n" + html
+    snapshot_sha = hashlib.sha256(html.encode("utf-8")).hexdigest()
+
+    output_path = Path(output_dir).resolve()
+    output_path.mkdir(parents=True, exist_ok=True)
+    staging = output_path / _SNAPSHOT_STAGING_DIRNAME
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    images_dir = staging / "images"
+    images_dir.mkdir()
+
+    is_substack = _is_substack_site(url)
+    is_dedao = _is_dedao_article(url)
+    is_webflow = _is_webflow_blog(url)
+
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            try:
+                context = await browser.new_context(
+                    viewport={"width": 1280, "height": 900},
+                    user_agent=(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/131.0.0.0 Safari/537.36"
+                    ),
+                )
+                page = await context.new_page()
+
+                async def _serve_snapshot(route):
+                    request = route.request
+                    if request.is_navigation_request() and request.resource_type == "document":
+                        await route.fulfill(
+                            status=200,
+                            content_type="text/html; charset=utf-8",
+                            body=html,
+                        )
+                    elif request.resource_type in (
+                        "script", "xhr", "fetch", "websocket", "eventsource", "manifest"
+                    ):
+                        # 保持快照 DOM 不被页面脚本改写（反爬脚本也不会再触发）
+                        await route.abort()
+                    else:
+                        await route.continue_()
+
+                await page.route("**/*", _serve_snapshot)
+                print("📥 载入 agent 内置浏览器 HTML 快照（不连接 CDP，不执行页面脚本）")
+                try:
+                    await page.goto(url, wait_until="load", timeout=45000)
+                except Exception as e:
+                    print(f"⚠️  快照页资源加载超时，继续: {str(e)[:120]}")
+                await page.wait_for_timeout(800)
+
+                if not is_substack and await _detect_substack_page(page):
+                    is_substack = True
+                    print("📰 快照页面为 Substack 自定义域，锁定 .available-content")
+
+                paywall_reason = await _snapshot_paywall_reason(page)
+                if not paywall_reason:
+                    paywall_reason = await _paywall_login_block_reason(page)
+                if paywall_reason:
+                    raise RuntimeError(
+                        "PAYWALL_LOGIN_REQUIRED: "
+                        f"{paywall_reason}。已停止，未写入 source.md。"
+                        "请按付费墙规则改用 CDP 模式在 CDP Chrome 中登录，"
+                        "登录完成并由用户确认后再抓取一次，不要自动重试。"
+                    )
+
+                await _extract_and_save(
+                    page,
+                    url,
+                    staging,
+                    images_dir,
+                    is_wechat=False,
+                    is_dedao=is_dedao,
+                    is_webflow=is_webflow,
+                    is_substack=is_substack,
+                    debug_screenshot=debug_screenshot,
+                    capture_mode="agent_browser_html",
+                    snapshot_sha256=snapshot_sha,
+                )
+            finally:
+                await browser.close()
+
+        # 全部校验通过后才移入正式工作目录；失败时正式目录保持干净，方便回退 CDP
+        staged_md = staging / "source.md"
+        final_md = output_path / "source.md"
+        if final_md.exists() and final_md.read_text(encoding="utf-8") != staged_md.read_text(encoding="utf-8"):
+            raise FileExistsError(
+                f"{final_md} 已存在且内容不同；请使用新的输出目录，避免覆盖不可变原文"
+            )
+        for item in list(staging.iterdir()):
+            target = output_path / item.name
+            if target.exists():
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            shutil.move(str(item), str(target))
+        shutil.rmtree(staging, ignore_errors=True)
+        print("✅ agent 快照模式完成：提取、图片与校验均通过")
+        return str(final_md)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
 async def fetch_article(
     url: str,
     output_dir: str,
     headless: bool = True,
     use_cdp: bool = True,
     debug_screenshot: bool = False,
+    from_html: str | None = None,
 ):
     """Fetch article content and images.
-    
-    Two modes:
+
+    Three modes:
+    - Agent HTML snapshot mode (from_html=<file>): 默认首选（2026-12-16 起）。
+      Agent 先用自己内置的浏览器工具打开页面并把渲染后的 HTML 存盘，本脚本
+      只负责离线提取/下载图片/校验，不连接 CDP、不启动带登录态的 Chrome。
     - CDP mode (use_cdp=True): Connects to real Chrome via CDP port 9222,
       bypassing Cloudflare and Google anti-automation detection.
-      Best for OpenAI, LinkedIn, Google-auth sites.
-    - Cookie injection mode (default): Reads Chrome cookies and injects into Playwright.
-    
+      Best for OpenAI, LinkedIn, Google-auth sites、付费墙/登录态来源。
+    - Cookie injection mode (use_cdp=False): Reads Chrome cookies and injects into Playwright.
+
     Cloudflare-protected sites (openai.com, etc.) are automatically detected
     and will auto-upgrade to CDP mode with a warning.
     """
+    if from_html:
+        return await _fetch_from_html_snapshot(
+            url, from_html, output_dir, debug_screenshot=debug_screenshot
+        )
+
     from playwright.async_api import async_playwright
 
     output_path = Path(output_dir).resolve()
@@ -2081,6 +2300,7 @@ async def fetch_article(
                 is_webflow=is_webflow,
                 is_substack=is_substack,
                 debug_screenshot=debug_screenshot,
+                capture_mode="cdp",
             )
 
             # Close the tab we opened (don't close the browser — it's the user's Chrome)
@@ -2278,6 +2498,7 @@ async def fetch_article(
             is_webflow=is_webflow,
             is_substack=is_substack,
             debug_screenshot=debug_screenshot,
+            capture_mode="playwright",
         )
 
         await browser.close()
@@ -2349,6 +2570,17 @@ def main():
     fetch_parser.add_argument("--cdp", dest="use_cdp", action="store_true", help="使用 CDP 模式连接并复用真实 Chrome（默认）")
     fetch_parser.add_argument("--no-cdp", dest="use_cdp", action="store_false", help="显式使用隔离的 Playwright 浏览器（无既有登录态）")
     fetch_parser.add_argument("--debug-screenshot", action="store_true", help="保存调试截图（默认关闭）")
+    fetch_parser.add_argument(
+        "--from-html",
+        default=None,
+        metavar="FILE",
+        help=(
+            "首选路径：接受 agent 内置浏览器保存的渲染后 HTML 快照"
+            "（document.documentElement.outerHTML，或 <body> 片段）；"
+            "不连接 CDP、不访问网络导航。失败时退出码 2（可回退 CDP），"
+            "命中付费墙退出码 3（停等登录）"
+        ),
+    )
     
     # Login subcommand
     subparsers.add_parser("login", help="登录 Substack 并缓存登录态到 ~/.substack/storage_state.json")
@@ -2359,18 +2591,49 @@ def main():
         asyncio.run(substack_login())
     elif args.command == "fetch":
         headless = not args.no_headless
-        result = asyncio.run(fetch_article(
-            url=args.url,
-            output_dir=args.output_dir,
-            headless=headless,
-            use_cdp=args.use_cdp,
-            debug_screenshot=args.debug_screenshot,
-        ))
-        if result:
-            print(f"\n🎉 完成!")
+        if args.from_html:
+            try:
+                result = asyncio.run(fetch_article(
+                    url=args.url,
+                    output_dir=args.output_dir,
+                    headless=headless,
+                    use_cdp=args.use_cdp,
+                    debug_screenshot=args.debug_screenshot,
+                    from_html=args.from_html,
+                ))
+            except Exception as exc:
+                message = f"{type(exc).__name__}: {exc}"
+                print(f"\n⚠️  agent 浏览器快照模式失败: {message}")
+                if "PAYWALL_LOGIN_REQUIRED" in message:
+                    print("PAYWALL_LOGIN_REQUIRED: 付费墙/登录墙。按付费墙规则改用 CDP 模式停等登录，不要自动重试。")
+                    sys.exit(3)
+                if "WECHAT_MCP_ONLY" in message:
+                    print("微信公众号文章不走网页抓取：改用乐享 MCP file_create_hyperlink 原生导入。")
+                    sys.exit(4)
+                if "FileExistsError" in message:
+                    print("NEED_NEW_WORK_DIR: 目标目录已有内容不同的 source.md；请换新的输出目录后再抓取，不要回退 CDP 覆盖。")
+                    sys.exit(5)
+                print("FALLBACK_TO_CDP=1: 请改用 `fetch_article.py fetch <URL> --output-dir <DIR>`（playwright + CDP）重试。")
+                sys.exit(2)
+            if result:
+                print(f"\n🎉 完成!")
+            else:
+                print("\n❌ 抓取失败（快照模式）")
+                print("FALLBACK_TO_CDP=1: 请改用 playwright + CDP 模式重试。")
+                sys.exit(2)
         else:
-            print("\n❌ 抓取失败")
-            sys.exit(1)
+            result = asyncio.run(fetch_article(
+                url=args.url,
+                output_dir=args.output_dir,
+                headless=headless,
+                use_cdp=args.use_cdp,
+                debug_screenshot=args.debug_screenshot,
+            ))
+            if result:
+                print(f"\n🎉 完成!")
+            else:
+                print("\n❌ 抓取失败")
+                sys.exit(1)
     else:
         # Backward compatibility: treat positional args as URL + --output-dir
         # Re-parse with the old interface
